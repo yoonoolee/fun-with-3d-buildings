@@ -225,8 +225,8 @@ export const moves = subject => Boolean(subject.clips || subject.travel || subje
 export function workQuestions(subject, cast = subjects.map(s => s.id)) {
   const id = subject.id, name = 'the ' + subject.label, q = {};
   if (!(subject.actions === 'humanoid' && CONTACT_RIGS.includes(subject.rig))) return q;
-  q[id + '.work'] = choice(`Which current object interaction does ${name} perform? Later words override earlier ones. Use none for absent, negated or cancelled instructions; unsupported for a different object interaction.`, {
-    none: 'No current object interaction', chop: 'Chop a tree with an axe', pick_up: 'Pick up an object and keep holding it', sit: 'Sit on a seat', carry: 'Carry an object to a place the text names, or keep holding it', kick: 'Kick an object', water: 'Water a plant or aim the hand at an object', push: 'Push an object', throw: 'Throw an object', give: 'Give an object to someone or something', hug: 'Hug someone or hold them close', open: 'Open or close something', unsupported: 'Another object interaction',
+  q[id + '.work'] = choice(`Which current object interaction does ${name} perform? Later words override earlier ones. Use stop for an explicit stop, put_down for releasing a held tool, and none for absent or negated actions; unsupported for a different object interaction.`, {
+    none: 'No current object interaction', stop: 'Explicitly stop the current action', put_down: 'Put down the tool currently held', chop: 'Chop a tree with an axe', pick_up: 'Pick up an object and keep holding it', sit: 'Sit on a seat', carry: 'Carry an object to a place the text names, or keep holding it', kick: 'Kick an object', water: 'Water a plant or aim the hand at an object', push: 'Push an object', throw: 'Throw an object', give: 'Give an object to someone or something', hug: 'Hug someone or hold them close', open: 'Open or close something', unsupported: 'Another object interaction',
   });
   const others = cast.filter(c => c !== id && byId.has(c));
   const named = Object.fromEntries(others.map(c => [c, byId.get(c).label]));

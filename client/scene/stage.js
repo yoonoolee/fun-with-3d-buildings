@@ -5,6 +5,7 @@ import { byId } from '/shared/catalog/index.js';
 import { sure } from '/shared/interpret.js';
 import { Subject, setupLoader, prefetch, trackRadius } from './subject.js';
 import {updateInteractions} from './interaction.js';
+import {placeParticipant,releaseTool} from './sentence-loop.js';
 import {continuingParticipants, layoutSubjects, rideAlong} from './layout.js';
 import { WIND_DIRECTION, windSpeed, GUST, LIGHT_PRESETS, SUN_LUX, SHOT_PRESETS, SHOT_FLOOR, LENS_FOV, GRADE_TINTS, blendPresets, blendColors, motionUniforms } from './effects.js';
 import { createPost } from './post.js';
@@ -342,12 +343,12 @@ export async function createStage(canvas) {
   }
 
   // `page` identifies what is shown ({ story, index }); the reader's view holds while it stays the same.
-  function apply(next, page = null) {
+  function apply(next, page = null, {preserveLayout=false} = {}) {
     // A saved page may name models the catalog no longer has; they are left out.
     next = { ...next, subjects: next.subjects.filter(s => byId.has(s.id)) };
     const samePage = shown?.story === page?.story && shown?.index === page?.index;
     if (!samePage) for (const subject of subjects.values()) if (subject) subject.interaction = null;
-    anchors = samePage ? continuingParticipants(subjects, next) : new Set();
+    anchors = preserveLayout ? new Set(subjects.keys()) : samePage ? continuingParticipants(subjects, next) : new Set();
     plan = next;
     shown = page;
     aside = null;
@@ -835,6 +836,10 @@ export async function createStage(canvas) {
     // The rig shows once its shaders are compiled, so its first frame doesn't stall; until
     // then the models it stands in for stay in view.
     mountWork(rig, { hide = [], anchor = null } = {}) {
+      if(workRig&&!rig){
+        placeParticipant(subjects.get(workRig.scenario.actorId),workRig.actor?.pivot);
+        placeParticipant(subjects.get(workRig.scenario.targetId),workRig.target);
+      }
       if (workRoot) workRoot.removeFromParent();
       const root = workRoot = rig?.root ?? null;
       workRig = rig ?? null;
@@ -853,6 +858,15 @@ export async function createStage(canvas) {
       post.compile(root).then(show, show);
     },
     setWorkTick(fn) { workTick = fn; },
+    participantState(id) {
+      const s=subjects.get(id),shown=workHidden.has(id)&&(id===workRig?.scenario.actorId?workRig.actor?.pivot:id===workRig?.scenario.targetId?workRig.target:null);
+      return s?{count:s.instances.length,position:(shown||s.instances[0]?.pivot)?.getWorldPosition(new THREE.Vector3()).toArray(),interaction:s.interaction}:null;
+    },
+    get workVisible(){return !workRoot||workRoot.visible;},
+    releaseTool(id){
+      const subject=subjects.get(id);
+      releaseTool(workRig,subject);workHidden.delete(id);subject.root.visible=true;anchors.add(id);
+    },
     // Shows or hides the start screen (the floating book and its sky).
     setIntro: on => intro.setActive(on),
     // Moves the start screen's camera into the book's pages (the first page is being written) or back out.

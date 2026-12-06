@@ -24,6 +24,10 @@ export function compileWorkPlan(scene,answers) {
   if(fallen.length)return treePlan(fallen[0],'fallen');
   if(people.length&&!people.some(p=>answers[p.id+'.work']))return bad('The server has not loaded the planner questions. Restart npm start, then retry.');
   const requests=people.filter(p=>answers[p.id+'.work']?.choice&&answers[p.id+'.work'].choice!=='none');
+  if(requests.length===1&&['stop','put_down'].includes(answers[requests[0].id+'.work'].choice)){
+    const actor=requests[0],action=answers[actor.id+'.work'].choice,targetId=answers[actor.id+'.work_target']?.choice;
+    return {status:'control',intent:{actorId:actor.id,action,targetId}};
+  }
   if(!requests.length){
     const standing=trees.filter(p=>answers[p.id+'.state.posture']?.choice==='standing');
     return standing.length===1?treePlan(standing[0],'standing'):{status:'none',reason:'No supported current object interaction was requested.'};

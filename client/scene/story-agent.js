@@ -46,7 +46,7 @@ export function createStoryAgent({prepare,mount=()=>{},onState=()=>{},loop=false
     }
     if(once&&current.elapsed>=duration){
       // The story page keeps playing the action, the way a ship keeps sailing, while that sentence is on stage.
-      if(loop){current.elapsed=0;current.rig.pose(0);return;}
+      if(loop&&current.plan.repeat!==false){current.elapsed=0;current.rig.pose(0);return;}
       const finished={
         carry:current.rig.destination?'The prop is on the destination and the hand has let go.':'The object stays in the hand.',
         kick:'The foot meets the object and it slides away.',water:'The hand is aimed at the object.',
@@ -57,5 +57,10 @@ export function createStoryAgent({prepare,mount=()=>{},onState=()=>{},loop=false
     }
   }
   function clear(){revision++;paused=true;const old=current;current=null;mount(null,old?.rig);old?.rig.dispose();emit('idle','Waiting for a story.');}
-  return {invalidate,apply,tick,cancel,clear,get state(){return state;},get revision(){return revision;}};
+  function stop(actorId){
+    if(actorId&&current&&current.rig.scenario.actorId!==actorId)throw Error('This participant has no active fitted action to stop.');
+    paused=true;const actor=current?.rig.actor;
+    if(actor?.actions.idle){for(const [name,action] of Object.entries(actor.actions))action.setEffectiveWeight(name==='idle'?1:0);actor.mixer.setTime(0);current.rig.root.updateMatrixWorld(true);}
+  }
+  return {invalidate,apply,tick,cancel,clear,stop,get progress(){return current?{elapsed:current.elapsed,duration:current.rig.duration,completed:current.completed,held:current.rig.held??false,paused}:null;},get state(){return state;},get revision(){return revision;}};
 }

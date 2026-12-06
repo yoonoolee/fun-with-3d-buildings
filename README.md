@@ -160,6 +160,24 @@ See `docs/SCENE_STATE_AND_INTERACTIONS.md` for the broader object/relationship/
 executor design; arbitrary pairwise interactions and bystander dependencies are
 not yet implemented.
 
+## Small LLM expansion pilot
+
+`/api/expand` calls `expandPage()` once. The original story composer then loops
+over its sentences: call `/api/scene` (Jev only), play the sentence, await an
+action cycle or actual approach arrival, then continue. Editing cancels the
+remaining steps. The short prompt and three examples live in `server/expand-page.js`.
+Unrelated participant plans and the background stay fixed between steps.
+Stop and axe release use the existing rig; release places the axe on the ground
+without a hand-release animation. Finished pickup holds its pose instead of
+looping. The existing ground-pickup fallback may start the apple in the hand if
+the kneeling clip cannot reach it. Saved pages retain their final plan as before.
+Tinker credentials come from `TINKER_API_KEY` or `~/.tinker/credentials.json`.
+`EXPANSION_MODEL` can override the default Nemotron Lightning model.
+Exact prompts, outputs, errors and LLM timing append to ignored
+`logs/expansions.jsonl`; successful responses also include an `expansion` field
+in the existing raw-response panel, along with each sentence's selected action,
+completion time and held/arrival state. Run with `PORT=4179 node server/index.js`.
+
 ## Layout
 
 ```

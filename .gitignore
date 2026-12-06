@@ -5,6 +5,7 @@
 
 node_modules/
 dist/
+logs/
 # Hand-downloaded asset packs; npm run assets extracts what the catalog uses
 assets/downloads/
 .DS_Store

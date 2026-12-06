@@ -4,6 +4,7 @@ import { recentPages } from '/shared/questions.js';
 import { compileWorkPlan } from '/shared/work-plan.js';
 import Stats from 'three/addons/libs/stats.module.js';
 import { createStage } from './stage.js';
+import {playSentences,waitForStep,continueScene,currentStepAnswers} from './sentence-loop.js';
 import { createPanel } from './panel.js';
 import { createGallery } from './gallery.js';
 import { loadStories, saveStory, deleteStory, deleteAllStories, newStoryId, storybookFile, storybookFileName, parseStorybook, importStories, MAX_IMPORT_BYTES } from './stories.js';
@@ -122,7 +123,7 @@ let generation = 0;   // bumped when another story opens, so late answers about 
 // The previous plan feeds hysteresis (who stays on stage, which setting holds) and keeps the place's background models.
 let previous = remember(EMPTY_PLAN);
 // The queue holds at most one request per page index: the latest draft, or an added page still waiting to be drawn.
-let inFlight = false, queue = [], requested = null, drawn = null, debounce, prefetch, startScreen = false, veiling = null;
+let inFlight = false, queue = [], requested = null, drawn = null, debounce, prefetch, startScreen = false, veiling = null, playback = null;
 
 const pages = () => story.pages;
 const draft = () => input.value.trim();
@@ -133,11 +134,11 @@ const pageCount = n => n === 1 ? '1 page' : n + ' pages';
 // The page on stage: the one picked, else the draft while there is one, else the latest page.
 const shownIndex = () => viewing ?? (draft() ? pages().length : pages().length - 1);
 
-function show(saved) {
+function show(saved, preserveLayout=false) {
   const plan = upgradePlan(saved);
   previous = remember(plan);
   missing.hidden = plan.unlisted < UNLISTED;
-  const draw = () => { stage.setIntro(false); stage.apply(plan, { story, index: shownIndex() }); };
+  const draw = () => { stage.setIntro(false); stage.apply(plan, { story, index: shownIndex() }, {preserveLayout}); };
   if (veiling) return void (veiling.draw = draw);
   if (!startScreen) return draw();
   // Leaving the start screen (the camera is close on the book's pages): a blank page covers
@@ -176,56 +177,70 @@ function persist() {
   if (!library.classList.contains('hidden')) renderLibrary();
 }
 
+const wanted = next => next.generation===generation && (pages()[next.index]?.text===next.text || sameJob(job(draft()),next));
+async function post(url,body,signal){
+  const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
+  if(response.status===404)throw Error('The running server is out of date. Restart it in Terminal, then reload this page.');
+  let result;
+  try{result=await response.json();}catch{throw Error(`The server returned an empty or invalid response (HTTP ${response.status}).`);}
+  if(!response.ok)throw Error(result.error??response.statusText);return result;
+}
 async function evaluate(next) {
-  requested = next;
-  if (inFlight) { queue = [...queue.filter(j => j.index !== next.index), next]; return; }
-  inFlight = true;
-  const started = performance.now();
-  const revision = workAgent.invalidate();
-  if (next.index === shownIndex()) setStatus('pending', 'Jev is deciding…');
-  try {
-    const canned = !configured && fixtureFor(next.text);
-    let plan, work, body = null;
-    if (canned) {
-      plan = interpret(canned.answers, previous);
-      work = compileWorkPlan(plan, canned.answers);
-    } else {
-      const response = await fetch('/api/scene', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(storySceneBody(next, previous)),
-      });
-      body = await response.json();
-      if (!response.ok) throw new Error(body.error ?? response.statusText);
-      if (next.generation !== generation) return;
-      plan = interpret(body.answers, previous);
-      work = compileWorkPlan(plan, body.answers);
-    }
-    if (next.generation !== generation) return;
-    const page = pages()[next.index];
-    if (page?.text === next.text) { page.plan = plan; page.work = work.status === 'ready' ? work : null; persist(); }
-    // A draft erased meanwhile must not count as drawn: pasting the same sentence again would skip the action.
-    if (next.index !== shownIndex()) return;
-    drawn = { ...next, plan, work };
-    show(plan);
-    if (body) panel.render(body, plan, performance.now() - started);
-    await showWork(work, revision);
-    prefetch ??= stage.prefetch(subjects);
-    const ms = Math.round(performance.now() - started);
-    if (work.status === 'blocked' || workAgent.state.phase === 'blocked') setStatus('error', work.reason || workAgent.state.message);
-    else if (canned) setStatus('done', 'offline fit · no API key');
-    else setStatus('done', page && !draft() ? `page ${next.index + 1} drawn in ${ms} ms · write what happens next` : `responded ${ms} ms`);
-  } catch (error) {
-    if (next.generation !== generation || next.index !== shownIndex()) return;
-    pendingIntent = null;
-    if (workAgent.state.phase !== 'idle') workAgent.clear();
-    // The box may already be back on a sentence that can play, for example the period was put back.
-    if (!sameJob(job(draft()), next)) { drawDraft(); return; }
-    panel.fail(String(error.message));
-    setStatus('error', error.message);
-  } finally {
-    inFlight = false;
-    queue = queue.filter(j => j.generation === generation);
-    if (queue.length) evaluate(queue.shift());
+  if(!wanted(next))return;
+  requested=next;
+  if(inFlight){queue=[...queue.filter(j=>j.index!==next.index),next];return;}
+  inFlight=true;
+  const controller=new AbortController(),signal=controller.signal,started=performance.now();
+  playback={next,controller};workAgent.invalidate();
+  let plan=drawn?.plan??pages().at(-1)?.plan??null;
+  const trace=[];
+  try{
+    setStatus('pending','LLM expanding…');
+    const canned=!configured&&fixtureFor(next.text);
+    const expansion=canned?{input:next.text,output:next.text}:await post('/api/expand',{page:next.text,story:next.story},signal);
+    await playSentences(expansion.output,async(sentence,{index,total,completed})=>{
+      setStatus('pending',`Step ${index+1}/${total} · Jev: ${sentence}`);
+      const body=canned?{answers:canned.answers}:await post('/api/scene',{
+        ...storySceneBody({...next,text:sentence,story:recentPages([...next.story,...completed])},previous),sequence:true,
+      },signal);
+      signal.throwIfAborted();
+      const stepAnswers=currentStepAnswers(plan,body.answers);
+      plan=continueScene(plan,interpret(body.answers,previous),body.answers);
+      const work={...compileWorkPlan(plan,stepAnswers),repeat:false};
+      if(work.status==='blocked')throw Error(work.reason);
+      const entry={sentence,action:work.intent?.action??'scene',status:'playing',started:performance.now()};trace.push(entry);
+      drawn={...next,plan,work};show(plan,true);
+      const report={...body,expansion,sequence:trace};panel.render(report,plan,performance.now()-started);
+      // Newly cast objects must exist before the controller can approach or release them.
+      await waitForStep(()=>plan.subjects.every(p=>stage.participantState(p.id)?.count===p.count)&&!veiling,signal);
+      const version=workAgent.invalidate();
+      if(work.status==='control'){
+        workAgent.stop(work.intent.actorId);
+        if(work.intent.action==='put_down')stage.releaseTool(work.intent.targetId);
+      }else await showWork(work,version);
+      if(workAgent.state.phase==='blocked')throw Error(workAgent.state.message);
+      await waitForStep(()=>stage.workVisible,signal);
+      setStatus('pending',`Step ${index+1}/${total} · Playing: ${sentence}`);
+      const began=workAgent.progress?.elapsed??0;
+      const approaches=plan.subjects.filter(p=>p.interaction?.kind==='approach'&&(body.answers['sequence.change.'+p.id]?.noul??1)>=.5);
+      if(approaches.length)await waitForStep(()=>approaches.every(p=>stage.participantState(p.id)?.interaction?.arrived),signal);
+      if(work.status==='ready')await waitForStep(()=>workAgent.progress?.completed||workAgent.progress?.elapsed>=began+workAgent.progress?.duration,signal);
+      else await waitForStep(()=>performance.now()-entry.started>=650,signal,{frame:()=>new Promise(requestAnimationFrame)});
+      entry.status='completed';entry.elapsedMs=Math.round(performance.now()-started);
+      entry.result={held:workAgent.progress?.held??false,participants:plan.subjects.map(p=>({id:p.id,...stage.participantState(p.id)}))};
+      // Keep only the final plan in the existing saved-page format.
+      const page=pages()[next.index];if(page?.text===next.text){page.plan=plan;page.work=work.status==='ready'?work:null;persist();}
+      panel.render(report,plan,performance.now()-started);
+    },signal);
+    prefetch??=stage.prefetch(subjects);
+    setStatus('done',`${trace.length} steps played · ${Math.round(performance.now()-started)} ms`);
+  }catch(error){
+    if(signal.aborted)return;
+    workAgent.cancel();
+    if(next.generation===generation&&next.index===shownIndex()){panel.fail(error.message);setStatus('error',error.message);}
+  }finally{
+    if(playback?.controller===controller)playback=null;
+    inFlight=false;queue=queue.filter(wanted);if(queue.length)void evaluate(queue.shift());
   }
 }
 
@@ -297,6 +312,7 @@ function drawDraft() {
 function onInput() {
   clearTimeout(debounce);
   const text = draft();
+  if(playback&&!wanted(playback.next)){playback.controller.abort();workAgent.cancel();}
   send.disabled = !text;
   examples.hidden = Boolean(text) || pages().length > 0;
   stage.zoomIntro(Boolean(text));

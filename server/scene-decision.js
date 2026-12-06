@@ -29,6 +29,7 @@ export async function decideScene(input = {}, key, request = fetch, legacyReques
   const onStage = (Array.isArray(active) ? active : []).filter(id => subjects.some(s => s.id === id));
   const context = storyContext(story.map(p => p.trim()).filter(Boolean));
   const state = { task: STATE_TASK, ...(context && { story: context }), page };
+  if(input.sequence===true)state.task+=' This is one step in a sequence. ONLY page is happening now; earlier story actions have finished. Preserve unrelated participants and surroundings. Never resume an earlier action.';
   const calls = [];
   const ask = async questions => {
     const result = await askJev(state, questions, key, request);
@@ -36,7 +37,11 @@ export async function decideScene(input = {}, key, request = fetch, legacyReques
     return result;
   };
   const shown = [...new Set(onStage.map(id => byId.get(id).category))];
-  const first = await ask({ ...sceneQuestions(), ...(context && samePlaceQuestion()), ...categoryQuestions(), ...castQuestions(shown), ...details(onStage, {work: work === true, cast: onStage}), ...mainQuestion(onStage) });
+  const continuation=input.sequence===true?{
+    'sequence.environment':{type:'noul',instructions:'Does this current step explicitly change the existing background, weather, lighting or camera? A participant action alone means no.'},
+    ...Object.fromEntries(onStage.map(id=>['sequence.change.'+id,{type:'noul',instructions:'Does ONLY the current step change the action, state or appearance of the existing '+byId.get(id).label+'? Unrelated or merely present means no.'}])),
+  }:{};
+  const first = await ask({ ...sceneQuestions(), ...(context && samePlaceQuestion()), ...categoryQuestions(), ...castQuestions(shown), ...details(onStage, {work: work === true, cast: onStage}), ...mainQuestion(onStage),...continuation });
   if (first[0] !== 200) return first;
   const answers = { ...first[1].answers, ...pickUnstated(first[1].answers, new Set(onStage)) };
   const place = chooseSetting(answers, typeof setting === 'string' ? setting : null);
